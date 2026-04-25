@@ -1,0 +1,101 @@
+import multiprocessing
+import hashlib
+import ecdsa
+import time
+
+# Base58 encoding implementation (self-contained, no external deps)
+BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz'
+
+def base58_encode(bytes_to_encode):
+    """Encode bytes to Base58 string."""
+    n = int.from_bytes(bytes_to_encode, 'big')
+    res = []
+    while n > 0:
+        n, r = divmod(n, 58)
+        res.append(BASE58_ALPHABET[r])
+    return ''.join(res[::-1])
+
+def base58_check_encode(version, payload):
+    """Encode with version byte and checksum (double SHA256)."""
+    data = bytes([version]) + payload
+    checksum = hashlib.sha256(hashlib.sha256(data).digest()).digest()[:4]
+    return base58_encode(data + checksum)
+
+def priv_to_addr(priv_int):
+    """Convert private key int to Bitcoin P2PKH address."""
+    sk = ecdsa.SigningKey.from_secret_exponent(priv_int, curve=ecdsa.SECP256k1)
+    vk = sk.verifying_key
+    pubkey = b'\x04' + vk.to_string()  # Uncompressed pubkey
+    sha = hashlib.sha256(pubkey).digest()
+    rip = hashlib.new('ripemd160', sha).digest()
+    return base58_check_encode(0x00, rip)  # Version 0x00 for mainnet P2PKH
+
+# Puzzle 68 details (for reference; note: solved in 2025, funds spent)
+TARGET_ADDR = '1BY8GQbnueYofwSuFAT3USAhGjPrkxDdW9'  # Actual Puzzle #68 address (corrected)
+LOW = 2**67
+HIGH = 2**68
+
+def search_chunk(start, end, target_addr):
+    """Search a chunk of the range for the target address with progress and speed reporting."""
+    process_name = multiprocessing.current_process().name
+    print(f"{process_name} starting chunk {hex(start)} to {hex(end)} (~{end - start:,} keys)")
+    start_time = time.time()
+    keys_checked = 0
+    chunk_size = end - start
+    
+    for priv in range(start, end):
+        addr = priv_to_addr(priv)
+        keys_checked += 1
+        if addr == target_addr:
+            elapsed = time.time() - start_time
+            speed = keys_checked / elapsed if elapsed > 0 else 0
+            print(f"{process_name} FOUND! Privkey: {hex(priv)} -> Address: {addr}")
+            print(f"{process_name} final speed: {speed:.2f} keys/sec")
+            return priv
+        # Periodic progress and speed print every 10000 keys (tune for verbosity)
+        if keys_checked % 10000 == 0:
+            elapsed = time.time() - start_time
+            speed = keys_checked / elapsed if elapsed > 0 else 0
+            print(f"{process_name}: {keys_checked:,} keys checked, current speed: {speed:.2f} keys/sec")
+    
+    elapsed = time.time() - start_time
+    speed = keys_checked / elapsed if elapsed > 0 else 0
+    print(f"{process_name} finished: {keys_checked:,} keys, avg speed: {speed:.2f} keys/sec")
+    return None
+
+if __name__ == '__main__':
+    print(f"Starting multi-process search for Puzzle #68: {TARGET_ADDR}")
+    print(f"Range: {hex(LOW)} to {hex(HIGH)} (~{HIGH - LOW:,} keys)")
+    print("Note: Puzzle #68 was solved in April 2025; this is for educational/demo purposes only.")
+    print(f"Using {multiprocessing.cpu_count()} processes for parallelism.")
+    
+    num_processes = multiprocessing.cpu_count()
+    chunk_size = (HIGH - LOW) // num_processes
+    chunks = [(LOW + i * chunk_size, LOW + (i + 1) * chunk_size if i < num_processes - 1 else HIGH) for i in range(num_processes)]
+    
+    overall_start = time.time()
+    with multiprocessing.Pool(processes=num_processes) as pool:
+        results = pool.starmap(search_chunk, [(c[0], c[1], TARGET_ADDR) for c in chunks])
+        found = next((r for r in results if r is not None), None)
+    
+    overall_elapsed = time.time() - overall_start
+    print(f"\nOverall time: {overall_elapsed:.2f} sec")
+    if found:
+        print(f"Solution found: Private key {hex(found)}")
+    else:
+        print("No match found in range (as expected for solved puzzle).")
+
+# Demo: Test with a known small key (priv 1 -> addr 1EHNa6Q4Jz2uvNExL497mE43ikXhwF6kZm)
+# Uncomment to run demo instead of full puzzle:
+# demo_low, demo_high = 1, 5001
+# demo_target = priv_to_addr(5000)
+# print(f"Demo test: Target {demo_target}")
+# # Run single-process demo for quick verification
+# start_time = time.time()
+# for priv in range(demo_low, demo_high):
+#     addr = priv_to_addr(priv)
+#     if addr == demo_target:
+#         elapsed = time.time() - start_time
+#         speed = priv / elapsed if elapsed > 0 else 0
+#         print(f"Demo found! Privkey: {hex(priv)} at {speed:.2f} keys/sec")
+#         break
